@@ -38,7 +38,9 @@ Supports 36 color formats, multiple bit depths, color matrix selection, and real
 
 * **Color Range**: Limited (16-235) / Full (0-255)
 * **Color Matrix**: BT.601 (SD), BT.709 (HD), BT.2020 (UHD)
-* **Zoom**: 4:1 ~ 1:8
+* **Zoom**: Fit to Window / 4:1 ~ 1:8, mouse wheel zoom around cursor
+* **Pan**: drag image with left mouse button when zoomed image exceeds the view
+* **Window fits screen**: window is capped to the monitor work area so the bottom controls stay visible
 * **Vertical Flip**: toggle for bottom-up formats
 * **Real-time Pixel Info**: mouse hover shows (x,y) and [R,G,B] in title bar
 * **Frame Navigation**: menu (Frame menu), slider, keyboard (`→`/`←`, `d`/`f`), goto dialog
@@ -58,6 +60,11 @@ Supports 36 color formats, multiple bit depths, color matrix selection, and real
 | `←` / `d` | Previous frame |
 | `↑` | Zoom in |
 | `↓` | Zoom out |
+| `0` | Fit to Window |
+| `1` | Actual size (1:1) |
+| Mouse wheel | Zoom in / out around cursor |
+| Left drag | Pan image when larger than view |
+| Double click | Toggle Fit / 1:1 |
 | `p` / `Space` | Play / Pause toggle |
 | `o` | Open file |
 | `g` | Go to frame |

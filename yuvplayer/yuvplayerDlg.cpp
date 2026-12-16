@@ -138,6 +138,9 @@ CyuvplayerDlg::CyuvplayerDlg(CWnd* pParent /*=NULL*/)
 
 	fd = -1;
 	ratio = 1.0;
+	m_fitToWindow = TRUE;
+	width = height = 0;
+	t_width = t_height = 0;
 
 	segment_option = 0;
 
@@ -281,55 +284,133 @@ HCURSOR CyuvplayerDlg::OnQueryDragIcon()
 }
 
 
+void CyuvplayerDlg::GetWorkArea(CRect& rect)
+{
+	HMONITOR hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+	MONITORINFO mi;
+	mi.cbSize = sizeof(mi);
+	if (hMon != NULL && GetMonitorInfo(hMon, &mi)) {
+		rect = mi.rcWork;
+	}
+	else if (!SystemParametersInfo(SPI_GETWORKAREA, 0, &rect, 0)) {
+		rect.SetRect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+	}
+}
+
 void CyuvplayerDlg::Resize(int width, int height)
 {
-	CRect wRect[2], btnRect;
-	int w, h, new_height;
+	const int w = 16;
+	const int h = 16;
 
-	h = 16;
-	w = 16;
+	int new_t_width = 2;
+	while (new_t_width < width) new_t_width *= 2;
+	int new_t_height = 2;
+	while (new_t_height < height) new_t_height *= 2;
+
+	// Rebuild buffers and reload only when image geometry changes.
+	// Zooming just changes the layout/transform, so avoid re-decoding frames.
+	BOOL geomChanged = (this->width != width || this->height != height ||
+	                    t_width != new_t_width || t_height != new_t_height ||
+	                    y == NULL);
 
 	this->width  = width;
 	this->height = height;
-	for( t_width = 2  ; t_width  < width  ; t_width  *= 2 );
-	for( t_height = 2 ; t_height < height ; t_height *= 2 );
+	t_width = new_t_width;
+	t_height = new_t_height;
 
-	// (Re)allocate all frame buffers with exact sizes for the new geometry/format
-	AllocBuffers();
+	if (geomChanged) {
+		// (Re)allocate all frame buffers with exact sizes for the new geometry/format
+		AllocBuffers();
+		UpdateParameter();
+	}
 
-	UpdateParameter();
-	OpenGLView->SetParam( t_width, t_height, ratio);
-	
-	DrawSegment();
-	LoadFrame();
+	// Maximum view area inside the current monitor's work area
+	CRect work;
+	GetWorkArea(work);
 
-	this->GetWindowRect(wRect[0]);
-	this->GetClientRect(wRect[1]);
+	CRect winRect, clientRect;
+	GetWindowRect(&winRect);
+	GetClientRect(&clientRect);
+	int frameW = winRect.Width() - clientRect.Width();
+	int frameH = winRect.Height() - clientRect.Height();
+	int maxViewW = work.Width() - frameW;
+	int maxViewH = work.Height() - frameH - h - MARGIN;
+	if (maxViewW < 64) maxViewW = 64;
+	if (maxViewH < 64) maxViewH = 64;
 
-	int margin_w = wRect[0].Width()-wRect[1].Width();
+	float scale;
+	int viewW, viewH;
 
-	width  = (int)floor(width*ratio);
-	height = (int)floor(height*ratio);
+	if (m_fitToWindow) {
+		// Fit the whole frame into the work area (never upscale above 1:1)
+		float fitScale = (float)maxViewW / width;
+		float fitScaleY = (float)maxViewH / height;
+		if (fitScaleY < fitScale) fitScale = fitScaleY;
+		if (fitScale > 1.0f) fitScale = 1.0f;
 
-	m_view.SetWindowPos(NULL, 0, 0, width, height, 0);
-	OpenGLView->SetWindowPos(NULL, 0, 0, width, height, 0);
+		viewW = (int)(width * fitScale + 0.5f);
+		viewH = (int)(height * fitScale + 0.5f);
+		if (viewW > maxViewW) viewW = maxViewW;
+		if (viewH > maxViewH) viewH = maxViewH;
+		if (viewW < 1) viewW = 1;
+		if (viewH < 1) viewH = 1;
 
-	new_height =  height+wRect[0].Height() - wRect[1].Height() + h + MARGIN;
+		// Recompute exact scale so the frame fully fits inside the view
+		float sx = (float)viewW / width;
+		float sy = (float)viewH / height;
+		scale = (sx < sy) ? sx : sy;
+		if (scale > 1.0f) scale = 1.0f;
+	}
+	else {
+		scale = ratio;
+		viewW = (int)(width * scale + 0.5f);
+		viewH = (int)(height * scale + 0.5f);
 
-	m_open_btn.SetWindowPos(	NULL, 0,   height+MARGIN, w, h, 0);
-	m_rewind_btn.SetWindowPos(	NULL, w,   height+MARGIN, w, h, 0);
-	m_play_btn.SetWindowPos(	NULL, w*2, height+MARGIN, w, h, 0);
-	m_stop_btn.SetWindowPos(	NULL, w*3, height+MARGIN, w, h, 0);
-	m_fforward_btn.SetWindowPos(NULL, w*4, height+MARGIN, w, h, 0);
+		// Cap the window to the work area; overflowing parts are panned by dragging
+		if (viewW > maxViewW) viewW = maxViewW;
+		if (viewH > maxViewH) viewH = maxViewH;
+		if (viewW < 1) viewW = 1;
+		if (viewH < 1) viewH = 1;
+	}
+	ratio = scale;
 
-	m_slider.SetWindowPos(		NULL, w*5+MARGIN, height+MARGIN, width-5*w-2*MARGIN, h, 0);
-	SetWindowPos(NULL, 0, 0, width+margin_w, new_height, SWP_NOMOVE);
+	int windowW = viewW + frameW;
+	int windowH = viewH + frameH + h + MARGIN;
 
-	this->GetWindowRect(wRect[0]);
-	this->GetClientRect(wRect[1]);
+	// Keep the resized window inside the work area
+	int winX = winRect.left;
+	int winY = winRect.top;
+	if (winX + windowW > work.right) winX = work.right - windowW;
+	if (winX < work.left) winX = work.left;
+	if (winY + windowH > work.bottom) winY = work.bottom - windowH;
+	if (winY < work.top) winY = work.top;
 
-	new_height =  height+wRect[0].Height() - wRect[1].Height() + h + MARGIN;
-	SetWindowPos(NULL, 0, 0, width+margin_w, new_height, SWP_NOMOVE);
+	SetWindowPos(NULL, winX, winY, windowW, windowH, SWP_NOZORDER | SWP_NOACTIVATE);
+
+	m_view.SetWindowPos(NULL, 0, 0, viewW, viewH, SWP_NOZORDER | SWP_NOACTIVATE);
+	OpenGLView->SetWindowPos(NULL, 0, 0, viewW, viewH, SWP_NOZORDER | SWP_NOACTIVATE);
+
+	int sliderW = viewW - 5 * w - 2 * MARGIN;
+	if (sliderW < 10) sliderW = 10;
+
+	m_open_btn.SetWindowPos(	NULL, 0,       viewH + MARGIN, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	m_rewind_btn.SetWindowPos(	NULL, w,       viewH + MARGIN, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	m_play_btn.SetWindowPos(	NULL, w * 2,   viewH + MARGIN, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	m_stop_btn.SetWindowPos(	NULL, w * 3,   viewH + MARGIN, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	m_fforward_btn.SetWindowPos(NULL, w * 4,  viewH + MARGIN, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	m_slider.SetWindowPos(		NULL, w * 5 + MARGIN, viewH + MARGIN, sliderW, h, SWP_NOZORDER | SWP_NOACTIVATE);
+
+	OpenGLView->SetParam(width, height, t_width, t_height, scale);
+
+	if (geomChanged) {
+		DrawSegment();
+		LoadFrame();
+	}
+	else {
+		OpenGLView->Invalidate(FALSE);
+	}
+
+	UpdateZoomMenuChecks();
 }
 
 void CyuvplayerDlg::OnOpen()
@@ -374,6 +455,10 @@ void CyuvplayerDlg::OnSizeChange(UINT nID )
 	// uncheck all size menu items
 	for (i = ID_SIZE_START ; i <= ID_SIZE_END ; i++)
 			menu->CheckMenuItem(i,	MF_UNCHECKED);
+
+	// Switching resolution shows the whole frame fitted to the screen
+	BOOL prevFit = m_fitToWindow;
+	m_fitToWindow = TRUE;
 
 	switch( nID ){
 		case ID_SIZE_8K:
@@ -434,8 +519,11 @@ void CyuvplayerDlg::OnSizeChange(UINT nID )
 	}
 
 	// custom resolution window 
-	if( customDlg->DoModal() != IDOK )
+	if( customDlg->DoModal() != IDOK ) {
+		m_fitToWindow = prevFit;
+		UpdateZoomMenuChecks();
 		return;
+	}
 
 	menu->CheckMenuItem( ID_SIZE_CUSTOM,MF_CHECKED);
 
@@ -444,47 +532,109 @@ void CyuvplayerDlg::OnSizeChange(UINT nID )
 
 void CyuvplayerDlg::OnZoom(UINT nID )
 {
-
-	// TODO: Add your command handler code here
-	int i;
-
-	// uncheck all size menu items
-	for (i = ID_ZOOM_START ; i <= ID_ZOOM_END ; i++)
-			menu->CheckMenuItem(i,	MF_UNCHECKED);
-
 	switch( nID ){
+		case ID_ZOOM_FIT:
+			ApplyZoom(1.0f, TRUE);
+			return;
+
 		case ID_ZOOM_41:
-			menu->CheckMenuItem( ID_ZOOM_41, MF_CHECKED);
-			ratio = 4.0;
-			break;
+			ApplyZoom(4.0f, FALSE);
+			return;
 
 		case ID_ZOOM_21:
-			menu->CheckMenuItem( ID_ZOOM_21, MF_CHECKED);
-			ratio = 2.0;
-			break;
+			ApplyZoom(2.0f, FALSE);
+			return;
 
 		case ID_ZOOM_11:
-			menu->CheckMenuItem( ID_ZOOM_11, MF_CHECKED);
-			ratio = 1.0;
-			break;
+			ApplyZoom(1.0f, FALSE);
+			return;
 
 		case ID_ZOOM_12:
-			menu->CheckMenuItem( ID_ZOOM_12, MF_CHECKED);
-			ratio = 0.5;
-			break;
+			ApplyZoom(0.5f, FALSE);
+			return;
 
 		case ID_ZOOM_14:
-			menu->CheckMenuItem( ID_ZOOM_14, MF_CHECKED);
-			ratio = 0.25;
-			break;
+			ApplyZoom(0.25f, FALSE);
+			return;
 
 		case ID_ZOOM_18:
-			menu->CheckMenuItem(ID_ZOOM_18, MF_CHECKED);
-			ratio = 0.125;
-			break;
+			ApplyZoom(0.125f, FALSE);
+			return;
 	}
-	Resize( width, height );
+}
 
+void CyuvplayerDlg::ApplyZoom(float scale, BOOL fit, const CPoint* screenAnchor)
+{
+	// Remember the image point under the cursor so wheel zoom can keep it anchored
+	float imgX = 0.0f, imgY = 0.0f;
+	if (screenAnchor != NULL && !fit) {
+		CPoint vp = *screenAnchor;
+		OpenGLView->ScreenToClient(&vp);
+		OpenGLView->ViewToImage(vp.x, vp.y, &imgX, &imgY);
+	}
+
+	m_fitToWindow = fit;
+	if (!fit) {
+		if (scale < 0.03125f) scale = 0.03125f;
+		if (scale > 8.0f) scale = 8.0f;
+		ratio = scale;
+	}
+
+	Resize(width, height);
+
+	if (screenAnchor != NULL && !fit) {
+		CPoint vp = *screenAnchor;
+		OpenGLView->ScreenToClient(&vp);
+		OpenGLView->SetScaleAt(ratio, imgX, imgY, vp.x, vp.y);
+	}
+}
+
+void CyuvplayerDlg::ZoomStep(BOOL zoomIn)
+{
+	static const float kSteps[] = { 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
+	const int n = sizeof(kSteps) / sizeof(kSteps[0]);
+	float cur = ratio;
+	float target = 0.0f;
+
+	if (zoomIn) {
+		for (int i = 0; i < n; i++) {
+			if (kSteps[i] > cur + 0.001f) { target = kSteps[i]; break; }
+		}
+	}
+	else {
+		for (int i = n - 1; i >= 0; i--) {
+			if (kSteps[i] < cur - 0.001f) { target = kSteps[i]; break; }
+		}
+	}
+
+	if (target > 0.0f)
+		ApplyZoom(target, FALSE);
+}
+
+void CyuvplayerDlg::UpdateZoomMenuChecks(void)
+{
+	if (menu == NULL)
+		return;
+
+	for (int i = ID_ZOOM_START; i <= ID_ZOOM_END; i++)
+		menu->CheckMenuItem(i, MF_UNCHECKED);
+
+	if (m_fitToWindow) {
+		menu->CheckMenuItem(ID_ZOOM_FIT, MF_CHECKED);
+		return;
+	}
+
+	struct zoom_item_t { UINT id; float value; };
+	static const zoom_item_t items[] = {
+		{ ID_ZOOM_41, 4.0f }, { ID_ZOOM_21, 2.0f }, { ID_ZOOM_11, 1.0f },
+		{ ID_ZOOM_12, 0.5f }, { ID_ZOOM_14, 0.25f }, { ID_ZOOM_18, 0.125f }
+	};
+	for (int i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+		if (fabs(ratio - items[i].value) < 0.0001f) {
+			menu->CheckMenuItem(items[i].id, MF_CHECKED);
+			break;
+		}
+	}
 }
 
 void CyuvplayerDlg::OnSegment(UINT nID )
@@ -1614,6 +1764,30 @@ void CyuvplayerDlg::OnHelpAbout()
 
 BOOL CyuvplayerDlg::PreTranslateMessage(MSG* pMsg) 
 {
+	// Mouse wheel over the image view: zoom around the cursor
+	if (pMsg->message == WM_MOUSEWHEEL) {
+		int delta = (int)(short)HIWORD(pMsg->wParam);
+		CPoint screenPt((short)LOWORD(pMsg->lParam), (short)HIWORD(pMsg->lParam));
+		CRect viewRect;
+		OpenGLView->GetWindowRect(&viewRect);
+
+		if (delta != 0 && viewRect.PtInRect(screenPt)) {
+			float factor = (delta > 0) ? 1.25f : 0.8f;
+			ApplyZoom(ratio * factor, FALSE, &screenPt);
+			return TRUE;
+		}
+	}
+
+	// Double-click on the image toggles between Fit and 1:1
+	if (pMsg->message == WM_LBUTTONDBLCLK &&
+		pMsg->hwnd == OpenGLView->GetSafeHwnd()) {
+		if (m_fitToWindow)
+			ApplyZoom(1.0f, FALSE);
+		else
+			ApplyZoom(1.0f, TRUE);
+		return TRUE;
+	}
+
 	if(pMsg->message == WM_KEYDOWN){
 
 		switch( pMsg->wParam ){
@@ -1626,37 +1800,11 @@ BOOL CyuvplayerDlg::PreTranslateMessage(MSG* pMsg)
 				return TRUE;
 
 			case VK_UP:
-				if( ratio > 3.5 )
-					return TRUE;
-				else if( ratio > 1.5 )
-					OnZoom(ID_ZOOM_41);
-				else if( ratio > 0.9 )
-                    OnZoom(ID_ZOOM_21);
-                else if( ratio > 0.4 )
-                    OnZoom(ID_ZOOM_11);
-				else if( ratio > 0.2 )
-					OnZoom(ID_ZOOM_12);
-				else if (ratio > 0.1)
-					OnZoom(ID_ZOOM_14);
-				else 
-					OnZoom(ID_ZOOM_18);
-
+				ZoomStep(TRUE);
 				return TRUE;
 
 			case VK_DOWN:
-				if( ratio < 0.4 )
-					return TRUE;
-				else if( ratio < 0.6 )
-					OnZoom(ID_ZOOM_14);
-				else if( ratio < 1.1 )
-                    OnZoom(ID_ZOOM_12);
-                else if( ratio < 2.1 )
-                    OnZoom(ID_ZOOM_11);
-				else if( ratio < 2.1 )
-					OnZoom(ID_ZOOM_11);
-				else 
-					OnZoom(ID_ZOOM_21);
-
+				ZoomStep(FALSE);
 				return TRUE;
 
 			case VK_RETURN:
@@ -1689,9 +1837,18 @@ BOOL CyuvplayerDlg::PreTranslateMessage(MSG* pMsg)
 				OnFileGo();
 				return TRUE;
 
+			case '0':
+				ApplyZoom(1.0f, TRUE);
+				return TRUE;
+
+			case '1':
+				ApplyZoom(1.0f, FALSE);
+				return TRUE;
+
 			case 'x':
 			case 'X':
 				OnOK();
+				return TRUE;
 
 		}
 
@@ -1748,6 +1905,7 @@ void CyuvplayerDlg::FileOpen( wchar_t* path )
 
 	started = FALSE;
 	cur = 0;
+	m_fitToWindow = TRUE;
 
 	// get filename
 	if ((file = wcsrchr(path, L'\\')) == NULL)
@@ -1825,6 +1983,9 @@ void CyuvplayerDlg::FileOpen( wchar_t* path )
 		}
 	}
 #endif
+
+	// Apply fit-to-window layout for the newly opened image
+	Resize(width, height);
 
 	UpdateParameter();
 	LoadFrame();
