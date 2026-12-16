@@ -121,6 +121,7 @@ private:
 	int segment_option;
 
 	float ratio;
+	BOOL m_fitToWindow;
 
 	color_format m_color;
 
@@ -152,6 +153,10 @@ private:
 	CSizeDialog* customDlg;
 
 	void Resize(int width, int height);
+	void GetWorkArea(CRect& rect);
+	void ApplyZoom(float scale, BOOL fit, const CPoint* screenAnchor = NULL);
+	void ZoomStep(BOOL zoomIn);
+	void UpdateZoomMenuChecks(void);
 	void ComputeFrameSizes(void);
 	void AllocBuffers(void);
 	void UpdateParameter(void);

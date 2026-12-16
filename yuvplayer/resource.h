@@ -108,7 +108,8 @@
 #define ID_ZOOM_12                      40043
 #define ID_ZOOM_14                      40044
 #define ID_ZOOM_18                      40045
-#define ID_ZOOM_END                     40045
+#define ID_ZOOM_FIT                     40046
+#define ID_ZOOM_END                     40046
 
 #define ID_SEGMENT_START                40060
 #define ID_SEGMENT_64X64                40060
